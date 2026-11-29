@@ -207,7 +207,7 @@ describe('bountygraph detailed dispute mechanism with reasons', () => {
         systemProgram: anchor.web3.SystemProgram.programId,
       })
       .signers([worker])
-      .rpc();
+      .rpc({ commitment: 'confirmed' });
 
     // Record balances before resolution
     const creatorBalBefore = await provider.connection.getBalance(creator.publicKey, 'confirmed');
@@ -228,7 +228,7 @@ describe('bountygraph detailed dispute mechanism with reasons', () => {
         systemProgram: anchor.web3.SystemProgram.programId,
       })
       .signers([authority])
-      .rpc();
+      .rpc({ commitment: 'confirmed' });
 
     // Verify balances changed correctly
     const creatorBalAfter = await provider.connection.getBalance(creator.publicKey, 'confirmed');
@@ -340,5 +340,45 @@ describe('bountygraph detailed dispute mechanism with reasons', () => {
     } catch (err: any) {
       assert.ok(err.message.includes('InvalidSplit'), 'Should reject split not summing to 100');
     }
+  });
+
+  it('fund_task: first funding succeeds and a second funding is rejected', async () => {
+    const creator = Keypair.generate();
+    await airdrop(creator, 2);
+
+    const graphPda = await ensureGraph();
+    const taskId = new anchor.BN(3004);
+    const [taskPda] = deriveTaskPda(graphPda, taskId);
+    const [escrowPda] = deriveEscrowPda(taskPda);
+
+    await program.methods
+      .createTask({ taskId, rewardLamports: new anchor.BN(1_000_000), dependencies: [] })
+      .accounts({
+        graph: graphPda,
+        authority: authority.publicKey,
+        creator: creator.publicKey,
+        task: taskPda,
+        systemProgram: anchor.web3.SystemProgram.programId,
+      })
+      .signers([authority, creator])
+      .rpc();
+
+    const fund = () =>
+      program.methods
+        .fundTask(new anchor.BN(500_000))
+        .accounts({
+          task: taskPda,
+          escrow: escrowPda,
+          funder: creator.publicKey,
+          systemProgram: anchor.web3.SystemProgram.programId,
+        })
+        .signers([creator])
+        .rpc({ commitment: 'confirmed' });
+
+    await fund();
+    const escrow = await program.account.escrow.fetch(escrowPda, 'confirmed');
+    assert.equal(escrow.task.toString(), taskPda.toString());
+
+    await assert.rejects(fund(), /EscrowAlreadyFunded/);
   });
 });

@@ -155,10 +155,13 @@ pub mod bountygraph {
             );
         }
 
-        // ESCROW SAFETY: Prevent double-funding same task
-        // Empty balance ensures first funder establishes escrow custody
-        let escrow_balance = ctx.accounts.escrow.to_account_info().lamports();
-        require!(escrow_balance == 0, BountyGraphError::EscrowAlreadyFunded);
+        // ESCROW SAFETY: Prevent double-funding same task. `init_if_needed` has
+        // already paid the escrow's rent, so its balance is never zero here;
+        // `escrow.task` is only set once the escrow has been funded.
+        require!(
+            existing_task == Pubkey::default(),
+            BountyGraphError::EscrowAlreadyFunded
+        );
 
         let funder = ctx.accounts.funder.key();
         let escrow_key = ctx.accounts.escrow.key();
@@ -406,45 +409,14 @@ pub mod bountygraph {
             .checked_sub(creator_amount)
             .ok_or(BountyGraphError::ArithmeticOverflow)?;
 
-        let task_key = task.key();
-        let seeds: &[&[u8]] = &[
-            Escrow::SEED_PREFIX,
-            task_key.as_ref(),
-            &[ctx.accounts.escrow.bump],
-        ];
-        let signer_seeds: &[&[&[u8]]] = &[seeds];
-
-        if creator_amount > 0 {
-            anchor_lang::solana_program::program::invoke_signed(
-                &anchor_lang::solana_program::system_instruction::transfer(
-                    &ctx.accounts.escrow.key(),
-                    &ctx.accounts.creator.key(),
-                    creator_amount,
-                ),
-                &[
-                    ctx.accounts.escrow.to_account_info(),
-                    ctx.accounts.creator.to_account_info(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signer_seeds,
-            )?;
-        }
-
-        if worker_amount > 0 {
-            anchor_lang::solana_program::program::invoke_signed(
-                &anchor_lang::solana_program::system_instruction::transfer(
-                    &ctx.accounts.escrow.key(),
-                    &ctx.accounts.worker.key(),
-                    worker_amount,
-                ),
-                &[
-                    ctx.accounts.escrow.to_account_info(),
-                    ctx.accounts.worker.to_account_info(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signer_seeds,
-            )?;
-        }
+        // The escrow is program-owned and holds data, so the System Program
+        // cannot debit it; move lamports directly, as claim_reward does.
+        let escrow_info = ctx.accounts.escrow.to_account_info();
+        let creator_info = ctx.accounts.creator.to_account_info();
+        let worker_info = ctx.accounts.worker.to_account_info();
+        **escrow_info.try_borrow_mut_lamports()? -= escrow_lamports;
+        **creator_info.try_borrow_mut_lamports()? += creator_amount;
+        **worker_info.try_borrow_mut_lamports()? += worker_amount;
 
         let resolved_at_slot = Clock::get()?.slot;
 
